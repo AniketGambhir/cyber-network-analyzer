@@ -11,7 +11,7 @@ from flask import Flask, render_template_string, request
 app = Flask(__name__)
 
 DEFAULT_DEVICES = "PC1\nPC2\nPC3\nRouter\nServer"
-DEFAULT_CONNECTIONS = "PC1,Router,yes\nPC2,PC1,yes\nPC3,Router,yes\nRouter,Server,yes"
+DEFAULT_CONNECTIONS = "PC1,Router,2,yes\nPC2,PC1,3,yes\nPC3,Router,4,yes\nRouter,Server,5,yes"
 
 
 # --------------------------------------------------------------------------
@@ -36,9 +36,9 @@ def parse_devices(text):
 
 def parse_connections(text, seen):
     """
-    Accepts   A,B,yes/no   or   A-B   or   A - B,yes/no
-    one per line or several separated by ';' . Returns (edges, errors).
-    Edge = (a, b, authorized_bool). Unknown devices are added automatically.
+    Accepts Device1,Device2,Weight,yes/no.
+    Legacy Device1,Device2,yes/no rows are also accepted with weight 1.
+    Returns (edges, errors). Edge = (a, b, weight, authorized_bool).
     """
     edges, errors = [], []
     for raw in text.replace(";", "\n").splitlines():
@@ -46,26 +46,38 @@ def parse_connections(text, seen):
         if not line:
             continue
         parts = [p.strip() for p in line.split(",")]
-        auth = True
-        if len(parts) >= 3 and parts[-1].lower() in ("yes", "no", "y", "n"):
-            auth = parts[-1].lower() in ("yes", "y")
-            parts = parts[:-1]
-        if len(parts) == 1:                       # "A-B" style
-            for dash in ("-", "–", "—", ">"):
-                if dash in parts[0]:
-                    parts = [p.strip() for p in parts[0].split(dash, 1)]
-                    break
-        if len(parts) != 2 or not parts[0] or not parts[1]:
-            errors.append(f"Could not read connection: '{line}'")
+        if len(parts) == 3 and parts[2].lower() in ("yes", "no", "y", "n"):
+            a, b, auth_text = parts
+            weight = 1.0
+        elif len(parts) == 4:
+            a, b, weight_text, auth_text = parts
+            try:
+                weight = float(weight_text)
+            except ValueError:
+                errors.append(f"Invalid weight in connection: '{line}'")
+                continue
+            if weight < 0:
+                errors.append(f"Weight must be zero or positive: '{line}'")
+                continue
+            if auth_text.lower() not in ("yes", "no", "y", "n"):
+                errors.append(f"Authorization must be yes or no: '{line}'")
+                continue
+        else:
+            errors.append(f"Expected Device1,Device2,Weight,yes/no: '{line}'")
             continue
-        a, b = parts
+
+        if not a or not b:
+            errors.append(f"Device names cannot be empty: '{line}'")
+            continue
         if key(a) == key(b):
             errors.append(f"Ignored self-connection: '{line}'")
             continue
+
+        auth = auth_text.lower() in ("yes", "y")
         for n in (a, b):
             if key(n) not in seen:
                 seen[key(n)] = " ".join(n.split())
-        edges.append((seen[key(a)], seen[key(b)], auth))
+        edges.append((seen[key(a)], seen[key(b)], weight, auth))
     return edges, errors
 
 
@@ -75,7 +87,7 @@ def parse_connections(text, seen):
 def build_graph(devices, edges):
     """Adjacency list for an undirected graph G = (V, E)."""
     g = {d: set() for d in devices}
-    for a, b, _ in edges:
+    for a, b, _, _ in edges:
         g[a].add(b)
         g[b].add(a)
     return g
@@ -100,24 +112,47 @@ def components(g):
     return comps
 
 
-def shortest_path(g, start, goal):
-    """BFS shortest path (fewest edges). Returns list or None."""
-    if start not in g or goal not in g:
-        return None
-    prev, q = {start: None}, deque([start])
-    while q:
-        u = q.popleft()
-        if u == goal:
-            path = []
-            while u is not None:
-                path.append(u)
-                u = prev[u]
-            return path[::-1]
-        for v in sorted(g[u]):
-            if v not in prev:
-                prev[v] = u
-                q.append(v)
-    return None
+def shortest_path(devices, edges, start, goal):
+    """Dijkstra shortest path using authorized edges and non-negative weights."""
+    if start not in devices or goal not in devices:
+        return None, None
+
+    weighted = {d: [] for d in devices}
+    for a, b, weight, authorized in edges:
+        if authorized:
+            weighted[a].append((b, weight))
+            weighted[b].append((a, weight))
+
+    distances = {d: float("inf") for d in devices}
+    previous = {d: None for d in devices}
+    unvisited = set(devices)
+    distances[start] = 0
+
+    while unvisited:
+        current = min(unvisited, key=lambda d: distances[d])
+        if distances[current] == float("inf"):
+            break
+        unvisited.remove(current)
+        if current == goal:
+            break
+
+        for neighbor, weight in weighted[current]:
+            if neighbor in unvisited:
+                candidate = distances[current] + weight
+                if candidate < distances[neighbor]:
+                    distances[neighbor] = candidate
+                    previous[neighbor] = current
+
+    if distances[goal] == float("inf"):
+        return None, None
+
+    path = []
+    current = goal
+    while current is not None:
+        path.append(current)
+        current = previous[current]
+    path.reverse()
+    return path, distances[goal]
 
 
 def critical_devices(g):
@@ -143,8 +178,8 @@ def security_rules(devices, g, edges):
     Rule 3:  device is isolated (degree = 0)              -> device = WARNING
     Rule 4:  none of the above                            -> device = SAFE
     """
-    alerts = [f"Unauthorized connection: {a} - {b}" for a, b, ok in edges if not ok]
-    risky = {d for a, b, ok in edges if not ok for d in (a, b)}
+    alerts = [f"Unauthorized connection: {a} - {b}" for a, b, weight, ok in edges if not ok]
+    risky = {d for a, b, weight, ok in edges if not ok for d in (a, b)}
     status = {}
     for d in devices:
         if d in risky:
@@ -171,7 +206,7 @@ def analyze(devices_text, connections_text, start, dest):
 
     start_n = seen.get(key(start)) if start.strip() else None
     dest_n = seen.get(key(dest)) if dest.strip() else None
-    path = shortest_path(g, start_n, dest_n) if start_n and dest_n else None
+    path, path_weight = shortest_path(devices, edges, start_n, dest_n) if start_n and dest_n else (None, None)
     path_msg = ""
     if not (start_n and dest_n):
         path_msg = "Start or destination device not found in the device list."
@@ -188,7 +223,7 @@ def analyze(devices_text, connections_text, start, dest):
         devices=devices, edges=edges, errors=errors, graph=g, degree=degree,
         total=len(devices), links=len(edges), connected=connected,
         comps=[sorted(c) for c in comps], most=most_connected, crit=crit,
-        path=path, path_msg=path_msg, start=start_n or start, dest=dest_n or dest,
+        path=path, path_weight=path_weight, path_msg=path_msg, start=start_n or start, dest=dest_n or dest,
         alerts=alerts, status=status, overall=overall,
     )
 
@@ -247,7 +282,7 @@ h3{display:flex;align-items:center;letter-spacing:3px;font-size:17px;margin:0 0 
 <div class="panel">
  <div class="grid2">
   <div><label>DEVICES</label><div class="hint">One device per line</div><textarea name="devices">{{ f.devices }}</textarea></div>
-  <div><label>CONNECTIONS</label><div class="hint">Format: Device1,Device2,yes/no (yes = authorized)</div><textarea name="connections">{{ f.connections }}</textarea></div>
+  <div><label>CONNECTIONS</label><div class="hint">Format: Device1,Device2,Weight,yes/no (yes = authorized)</div><textarea name="connections">{{ f.connections }}</textarea></div>
  </div>
  <div class="row">
   <div><label>START DEVICE</label><input name="start" value="{{ f.start }}"></div>
@@ -287,7 +322,7 @@ h3{display:flex;align-items:center;letter-spacing:3px;font-size:17px;margin:0 0 
 <section class="grid2">
  <div class="box"><h3><span class="tag">C</span>Shortest Path</h3><p class="sub">Shortest route between selected devices.</p>
   <div class="msg" style="text-align:center">
-  {% if r.path %}<div class="path">{{ r.path|join(' &rarr; ')|safe }}</div><div style="margin-top:8px">Length: {{ r.path|length - 1 }} connection(s)</div>
+  {% if r.path %}<div class="path">{{ r.path|join(' &rarr; ')|safe }}</div><div style="margin-top:8px">Total weight: {{ r.path_weight }}</div>
   {% else %}{{ r.path_msg or 'No path found' }}{% endif %}</div></div>
  <div class="box"><h3><span class="tag">D</span>Security Analysis</h3><p class="sub">Basic Boolean and logical security rules.</p>
   {% if r.alerts %}
