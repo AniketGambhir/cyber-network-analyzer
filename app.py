@@ -7,6 +7,7 @@ Render      :  start command  ->  gunicorn app:app
 """
 from collections import deque
 from flask import Flask, render_template_string, request
+from traffic_analyzer import analyze_traffic
 
 app = Flask(__name__)
 
@@ -275,7 +276,7 @@ h3{display:flex;align-items:center;letter-spacing:3px;font-size:17px;margin:0 0 
 .err{color:var(--warn);margin:8px 0}
 @media(max-width:800px){.grid2,.stats,.row{grid-template-columns:1fr}.arrow{display:none}header{padding:16px 20px}}
 </style></head><body>
-<header><div class="logo">&#9672; CYBER<b>NET</b></div><span>Network Connectivity &amp; Security Analyzer</span><div class="on">&#9679; SYSTEM ONLINE</div></header>
+<header><div class="logo">&#9672; CYBER<b>NET</b></div><span>Network Connectivity &amp; Security Analyzer</span><div><a href="/traffic" style="color:#00d4ff;margin-right:16px">TRAFFIC ANALYZER ↗</a><span class="on">&#9679; SYSTEM ONLINE</span></div></header>
 <main>
 <form method="post" action="/">
 <section><div class="num">01</div><h2>Network Input</h2><p class="sub">Enter devices and their connections.</p>
@@ -363,3 +364,35 @@ def index():
 
 if __name__ == "__main__":
     app.run(debug=True)
+
+
+TRAFFIC_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CyberNet Traffic Intelligence</title>
+<style>:root{color-scheme:dark;--panel:#0b1423;--line:#17344a;--cyan:#35d8ff;--muted:#94a9bc;--red:#ff6578;--amber:#ffc45c}*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% 0,#0d2b43,#050914 45%);color:#edf7ff;font:15px Segoe UI,Arial}header{padding:22px 5%;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}a{color:var(--cyan);text-decoration:none}main{max-width:1150px;margin:auto;padding:38px 22px 70px}.eyebrow{color:var(--cyan);letter-spacing:3px;font-size:12px}h1{font-size:clamp(30px,5vw,48px);margin:8px 0}.sub,.note{color:var(--muted);line-height:1.6}.panel,.metric,.result{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:22px;margin-top:18px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}.cols{display:grid;grid-template-columns:1fr 1fr;gap:15px}.metric small{color:var(--muted)}.metric strong{display:block;font-size:25px;margin-top:12px}label{display:block;color:var(--cyan);font-weight:bold;margin:14px 0 8px}textarea,input{width:100%;background:#050b15;color:#edf7ff;border:1px solid var(--line);border-radius:10px;padding:13px;font:14px Consolas}textarea{min-height:190px}input{max-width:230px}button{background:linear-gradient(90deg,#07314a,#07536a);border:1px solid #167c9d;color:white;padding:14px 22px;border-radius:10px;font-weight:800;cursor:pointer;margin-top:16px}.warn{color:var(--amber)}.bad{color:var(--red)}.good{color:#60e3b1}ul{line-height:1.9;color:var(--muted)}.note{font-size:13px}@media(max-width:760px){.grid{grid-template-columns:repeat(2,1fr)}.cols{grid-template-columns:1fr}}</style></head><body>
+<header><b>◈ CYBER<span style="color:var(--cyan)">NET</span> / TRAFFIC INTELLIGENCE</b><a href="/">← GRAPH ANALYZER</a></header><main>
+<div class="eyebrow">MODULE 02 / NETWORK PERFORMANCE &amp; DEFENSIVE ANALYTICS</div><h1>Network Traffic Analyzer</h1><p class="sub">Analyze aggregated flow records, packet volume, throughput, latency, unusual traffic and rate-limiting simulations.</p>
+<div class="panel"><form method="post"><label>FLOW DATA — ONE RECORD PER LINE</label><p class="note">CSV: Source,Destination,Packets,Bytes,DurationSeconds,LatencyMs,Protocol</p>
+<textarea name="traffic" placeholder="PC1,Server,1200,850000,10,24,TCP&#10;PC2,Server,900,620000,10,31,TCP&#10;PC3,API,15000,9000000,10,180,UDP">{{ raw }}</textarea>
+<div class="cols"><div><label>LINK BANDWIDTH (Mbps)</label><input name="bandwidth" type="number" min=".1" step=".1" value="{{ s.bandwidth }}"></div><div><label>LATENCY ALERT THRESHOLD (ms)</label><input name="latency" type="number" min="0" value="{{ s.latency }}"></div>
+<div><label>PACKET ALERT THRESHOLD / SOURCE</label><input name="packet_limit" type="number" min="1" value="{{ s.packet_limit }}"></div><div><label>BUCKET CAPACITY / RATE</label><div class="cols"><input name="bucket_capacity" type="number" min="1" value="{{ s.bucket_capacity }}"><input name="refill_rate" type="number" min="1" value="{{ s.refill_rate }}"></div></div></div><button>ANALYZE TRAFFIC →</button></form></div>
+{% if r %}<div class="eyebrow" style="margin-top:30px">ANALYSIS OUTPUT</div><div class="grid">
+<div class="metric"><small>FLOW RECORDS</small><strong>{{ r.flow_count }}</strong></div><div class="metric"><small>TOTAL PACKETS</small><strong>{{ "{:,}".format(r.total_packets) }}</strong></div><div class="metric"><small>THROUGHPUT</small><strong>{{ "%.3f"|format(r.throughput_mbps) }} Mbps</strong></div><div class="metric"><small>BANDWIDTH USE</small><strong>{{ "%.1f"|format(r.utilization) }}%</strong></div>
+<div class="metric"><small>DATA TRANSFERRED</small><strong>{{ "%.2f"|format(r.total_bytes/1000000) }} MB</strong></div><div class="metric"><small>AVERAGE LATENCY</small><strong>{{ "%.1f"|format(r.avg_latency) }} ms</strong></div><div class="metric"><small>UNIQUE SOURCES</small><strong>{{ r.source_count }}</strong></div><div class="metric"><small>ANOMALY FLAGS</small><strong>{{ r.anomalies|length }}</strong></div></div>
+{% for e in r.errors %}<p class="warn">⚠ {{ e }}</p>{% endfor %}<div class="cols"><div class="result"><h3>Unusual Traffic Signals</h3>{% if r.anomalies %}<ul>{% for x in r.anomalies %}<li><b>{{ x.source }}</b>: {{ x.reason }}</li>{% endfor %}</ul>{% else %}<p class="good">No anomaly rule triggered.</p>{% endif %}</div>
+<div class="result"><h3>Possible Flood Pattern</h3>{% if r.flood_sources %}<ul>{% for x in r.flood_sources %}<li class="bad">{{ x.source }}: {{ "{:,}".format(x.packets) }} packets exceeded your threshold.</li>{% endfor %}</ul>{% else %}<p class="good">No source exceeded the packet threshold.</p>{% endif %}<p class="note">A heuristic warning only; high traffic may be legitimate.</p></div></div>
+<div class="cols"><div class="result"><h3>Token Bucket Simulation</h3><p>Admitted: <b class="good">{{ r.token.admitted }}</b> · Not admitted: <b class="bad">{{ r.token.dropped }}</b></p><p class="note">Capacity {{ r.token.capacity }} tokens; refill {{ r.token.rate }}/second.</p></div>
+<div class="result"><h3>Leaky Bucket Simulation</h3><p>Drained: <b class="good">{{ r.leaky.drained }}</b> · Queued: <b>{{ r.leaky.queued }}</b> · Overflow: <b class="bad">{{ r.leaky.dropped }}</b></p><p class="note">Capacity {{ r.leaky.capacity }}; drain rate {{ r.leaky.rate }}/second.</p></div></div>
+<p class="note">Throughput = total bits / supplied duration; utilization = throughput / configured bandwidth. Anomaly flags compare source byte totals with a median/MAD threshold. Bucket results are batch simulations, not live router queues. This page does not capture packets or confirm a DoS/DDoS attack.</p>{% endif %}</main></body></html>"""
+
+@app.route("/traffic", methods=["GET","POST"])
+def traffic():
+    raw = ""
+    settings = {"bandwidth":100,"latency":200,"packet_limit":10000,"bucket_capacity":5000,"refill_rate":1000}
+    result = None
+    if request.method == "POST":
+        raw = request.form.get("traffic","")
+        for name in settings:
+            try: settings[name] = float(request.form.get(name, settings[name]))
+            except (TypeError, ValueError): pass
+        result = analyze_traffic(raw, settings["bandwidth"], settings["latency"], settings["packet_limit"], settings["bucket_capacity"], settings["refill_rate"])
+    return render_template_string(TRAFFIC_PAGE, raw=raw, s=settings, r=result)
