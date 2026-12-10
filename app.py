@@ -275,7 +275,7 @@ h3{display:flex;align-items:center;letter-spacing:3px;font-size:17px;margin:0 0 
 .chips span{display:inline-block;border:1px solid var(--line);background:#050b12;color:#8fb3cc;border-radius:8px;padding:12px 18px;margin:6px 10px 0 0;font-size:14px;letter-spacing:1px;text-transform:uppercase}
 .err{color:var(--warn);margin:8px 0}
 @media(max-width:800px){.grid2,.stats,.row{grid-template-columns:1fr}.arrow{display:none}header{padding:16px 20px}}
-</style></head><body>
+#networkGraph{height:540px;min-height:360px;border:1px solid #12354a;border-radius:16px;background:radial-gradient(circle at center,#081b2a,#03070d 72%);overflow:hidden}.graph-toolbar{display:flex;gap:18px;align-items:center;flex-wrap:wrap;margin:14px 0;color:#32d6a0;font-size:13px}.graph-toolbar .red-key{color:#ff6578}.graph-toolbar .path-key{color:#35d8ff}.graph-toolbar button{width:auto;height:auto;margin:0;padding:9px 13px;font-size:11px;letter-spacing:1px;border-radius:8px}.graph-help{color:#71899d;font-size:12px;margin-top:12px}@media(max-width:700px){#networkGraph{height:420px}.graph-toolbar{gap:10px}}</style><script src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script></head><body>
 <header><div class="logo">&#9672; CYBER<b>NET</b></div><span>Network Connectivity &amp; Security Analyzer</span><div><a href="/traffic" style="color:#00d4ff;margin-right:16px">TRAFFIC ANALYZER ↗</a><span class="on">&#9679; SYSTEM ONLINE</span></div></header>
 <main>
 <form method="post" action="/">
@@ -334,9 +334,50 @@ h3{display:flex;align-items:center;letter-spacing:3px;font-size:17px;margin:0 0 
  </div>
 </section>
 
-<section class="box"><h3><span class="tag">E</span>Network Graph</h3><p class="sub">Devices are represented as vertices and connections as edges.</p>
- <div class="vgrid">{% for d in r.devices %}<div class="v"><div class="circle">{{ loop.index }}</div><b>{{ d }}</b>
-  <div>{{ r.graph[d]|sort|join(', ') or 'no connections' }}</div></div>{% endfor %}</div></section>
+<section class="box"><h3><span class="tag">E</span>Interactive Network Graph</h3><p class="sub">Drag devices, zoom, and inspect each weighted connection. Green = authorized, red dashed = unauthorized, cyan = Dijkstra shortest path.</p>
+ <div class="graph-toolbar"><span>● Authorized</span><span class="red-key">● Unauthorized</span><span class="path-key">● Shortest path</span><button type="button" id="fitGraph">FIT GRAPH</button><button type="button" id="togglePhysics">PAUSE LAYOUT</button></div>
+ <div id="networkGraph" role="img" aria-label="Interactive network graph showing devices and their connections"></div>
+ <div class="graph-help">Tip: drag a node to rearrange the network. Hover over a connection to inspect its weight and authorization status.</div>
+</section>
+<script>
+(function () {
+  const nodeColors = { "SAFE":"#0b3342", "WARNING":"#493510", "HIGH RISK":"#4a1723" };
+  const borderColors = { "SAFE":"#25d9ff", "WARNING":"#ffc45c", "HIGH RISK":"#ff6578" };
+  const shortestPath = {{ (r.path or [])|tojson }};
+  const pathLinks = new Set();
+  for (let i = 0; i < shortestPath.length - 1; i++) {
+    pathLinks.add([shortestPath[i], shortestPath[i + 1]].sort().join("::"));
+  }
+  const nodes = new vis.DataSet([
+    {% for d in r.devices %}
+    { id: {{ loop.index0 }}, label: {{ d|tojson }}, title: {{ (d ~ ' · ' ~ r.status[d] ~ ' · degree ' ~ r.degree[d])|tojson }}, color: { background: nodeColors[{{ r.status[d]|tojson }}], border: borderColors[{{ r.status[d]|tojson }}], highlight: { background: "#123f55", border: "#ffffff" } }, font: { color: "#edf7ff", size: 16, face: "Segoe UI" }, shape: "dot", size: 25, borderWidth: 3 }
+    {% if not loop.last %},{% endif %}
+    {% endfor %}
+  ]);
+  const edges = new vis.DataSet([
+    {% for e in r.edges %}
+    { from: {{ r.devices.index(e[0]) }}, to: {{ r.devices.index(e[1]) }}, label: {{ ('weight ' ~ ('%.2f'|format(e[2])))|tojson }}, title: {{ ((e[0] ~ ' ↔ ' ~ e[1] ~ ' | weight: ' ~ e[2] ~ ' | ' ~ ('AUTHORIZED' if e[3] else 'UNAUTHORIZED')))|tojson }}, color: { color: pathLinks.has([{{ e[0]|tojson }}, {{ e[1]|tojson }}].sort().join("::")) ? "#35d8ff" : ({{ 'true' if e[3] else 'false' }} ? "#32d6a0" : "#ff6578"), highlight: "#ffffff", hover: "#ffffff" }, width: pathLinks.has([{{ e[0]|tojson }}, {{ e[1]|tojson }}].sort().join("::")) ? 5 : 2, dashes: {{ 'false' if e[3] else 'true' }}, font: { color: "#a9c3d5", size: 12, strokeWidth: 0, align: "top" } }
+    {% if not loop.last %},{% endif %}
+    {% endfor %}
+  ]);
+  const container = document.getElementById("networkGraph");
+  const network = new vis.Network(container, { nodes, edges }, {
+    autoResize: true, interaction: { hover: true, navigationButtons: true, keyboard: true },
+    physics: { enabled: true, stabilization: { iterations: 180 }, barnesHut: { gravitationalConstant: -3500, springLength: 155, springConstant: 0.035 } },
+    nodes: { shadow: { enabled: true, color: "#00bfff", size: 14, x: 0, y: 0 } },
+    edges: { smooth: { type: "dynamic" }, selectionWidth: 3 },
+    configure: { enabled: false }
+  });
+  document.getElementById("fitGraph").addEventListener("click", () => network.fit({ animation: { duration: 500, easingFunction: "easeInOutQuad" } }));
+  const physicsButton = document.getElementById("togglePhysics");
+  physicsButton.addEventListener("click", () => {
+    const enabled = network.physics.physicsEnabled;
+    network.setOptions({ physics: { enabled: !enabled } });
+    physicsButton.textContent = enabled ? "RESUME LAYOUT" : "PAUSE LAYOUT";
+  });
+  network.once("stabilizationIterationsDone", () => network.fit({ animation: { duration: 500 } }));
+})();
+</script>
 
 <section class="box chips"><div class="num" style="margin-bottom:6px">DISCRETE MATHEMATICS USED</div>
  <span>Graph Theory</span><span>Sets</span><span>Relations</span><span>Connectivity</span>
@@ -358,7 +399,7 @@ def index():
     else:
         form = {"devices": DEFAULT_DEVICES, "connections": DEFAULT_CONNECTIONS,
                 "start": "PC2", "dest": "Server"}
-        result = None
+        result = analyze(form["devices"], form["connections"], form["start"], form["dest"])
     return render_template_string(PAGE, f=form, r=result)
 
 
